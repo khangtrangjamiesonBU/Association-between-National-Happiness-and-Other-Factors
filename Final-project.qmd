@@ -1,0 +1,993 @@
+---
+title: "Final-project"
+format: html
+editor: visual
+---
+
+# **World Happiness Report 2021**
+
+### Libraries setup
+
+```{r}
+library(lme4)
+library(aod)
+library(broom.mixed)
+library(car)
+library(dplyr)
+library(emmeans)
+library(ggplot2)
+library(lattice)
+library(lmerTest)
+library(magrittr)
+library(MASS)
+library(mutoss)
+library(nlme)
+library(parameters)
+library(phia)
+library(scatterplot3d)
+library(splines)
+library(stats)
+library(survey)
+library(StroupGLMM)
+library(stringr)
+library(knitr)
+library(broom.mixed)
+library(kableExtra)
+library(gtsummary)
+```
+
+### Read in csv file
+
+### Goal: Multilevel modeling
+
+```{r}
+happy <- read.csv("world-happiness-report-2021.csv")
+
+#- Check if the groups make sense
+#- Random-intercept empty model (unconditional means model).
+#- Chose an appropriate grouping variable (Regional.indicator)
+mod_happy <- lmer(Ladder.score ~ 1 + (1|Regional.indicator), data = happy) 
+summary(mod_happy)
+
+#- Between-region variance = 0.7178
+#- Within-region variance = 0.4654
+#- ICC = 0.7178 / (0.7178+0.4654) =~ 0.61 > 0.05
+#- 61% of the variation in “Ladder score” (life satisfaction) is explained by differences between regions.
+# - This is a very high ICC, meaning that the grouping structure is strong and absolutely justifies a multilevel model.
+# - People's life satisfaction depends much more on the region they live in than on their individual country.
+
+#- Between-region SD = 0.847
+#- Within-region SD = 0.682
+#- Regions differ from each other by about ±0.85 points on the life ladder scale
+#- Countries within the same region differ by about ±0.68 points
+```
+
+### Descriptive table
+
+```{r}
+write.csv(happy, "happy.csv", row.names = FALSE)
+# 1. Make shorter variable names and create a "trust" score
+happy2 <- happy %>%
+  mutate(
+    region    = Regional.indicator,
+    happy_sc  = Ladder.score,
+    life_exp  = Healthy.life.expectancy,
+    generosity = Generosity,
+    freedom   = Freedom.to.make.life.choices,
+    family    = Social.support,
+    corruption_perception     = Perceptions.of.corruption,   # optional: higher = more trust
+    gdp       = Logged.GDP.per.capita
+  )
+
+# 2. Helper to format "mean (SD)"
+fmt_mean_sd <- function(x, digits_mean = 2, digits_sd = 2){
+  m <- mean(x, na.rm = TRUE)
+  s <- sd(x, na.rm = TRUE)
+  sprintf(paste0("%.", digits_mean, "f (%.", digits_sd, "f)"), m, s)
+}
+
+# 3. Region rows
+by_region <- happy2 %>%
+  group_by(region) %>%
+  summarise(
+    n          = n(),
+    `Happiness Mean (SD)`       = fmt_mean_sd(happy_sc),
+    `Life Expectancy Mean (SD)` = fmt_mean_sd(life_exp),
+    `Generosity Mean (SD)`      = fmt_mean_sd(generosity),
+    `Freedom Mean (SD)`         = fmt_mean_sd(freedom),
+    `Family Mean (SD)`          = fmt_mean_sd(family),
+    `Corruption Perception Mean (SD)`           = fmt_mean_sd(corruption_perception),
+    `GDP Mean (SD)`             = fmt_mean_sd(gdp),
+    .groups = "drop"
+  ) %>%
+  mutate(`Factors → Regions↓` = paste0(region, " (n=", n, ")")) %>%
+  dplyr::select(
+    `Factors → Regions↓`,
+    `Happiness Mean (SD)`,
+    `Life Expectancy Mean (SD)`,
+    `Generosity Mean (SD)`,
+    `Freedom Mean (SD)`,
+    `Family Mean (SD)`,
+    `Corruption Perception Mean (SD)`,
+    `GDP Mean (SD)`
+  )
+
+# 4. World row
+world_row <- happy2 %>%
+  summarise(
+    `Factors → Regions↓`        = paste0("World (n=", n(), ")"),
+    `Happiness Mean (SD)`       = fmt_mean_sd(happy_sc),
+    `Life Expectancy Mean (SD)` = fmt_mean_sd(life_exp),
+    `Generosity Mean (SD)`      = fmt_mean_sd(generosity),
+    `Freedom Mean (SD)`         = fmt_mean_sd(freedom),
+    `Family Mean (SD)`          = fmt_mean_sd(family),
+    `Corruption Perception Mean (SD)`           = fmt_mean_sd(corruption_perception),
+    `GDP Mean (SD)`             = fmt_mean_sd(gdp)
+  )
+
+# 5. Final table (regions + world)
+happy_table <- bind_rows(by_region, world_row)
+
+# 6. Print nicely (HTML or LaTeX, depending on your document)
+kable(
+  happy_table,
+  caption = "Mean score distribution of happiness and its covariates across regions."
+)
+```
+
+### EDA of univariates
+
+#### (1) Density plot: Ladder score
+
+```{r}
+# 1. Density plot for ladder score
+ggplot(happy, aes(x = Ladder.score)) +
+  geom_density(fill = "skyblue", alpha = 0.5) +
+  labs(
+    title = "Density Plot of Happiness (Ladder Score)",
+    x = "Ladder Score",
+    y = "Density"
+  ) +
+  theme_minimal()
+
+# 2. Density plot by region
+ggplot(happy, aes(x = Ladder.score, color = Regional.indicator)) +
+  geom_density() +
+  labs(
+    title = "Density of Ladder Score by Region",
+    x = "Ladder Score",
+    y = "Density",
+    color = "Region"
+  ) +
+  theme_minimal()
+```
+
+#### (2) Box plot: Life expectancy by region
+
+```{r}
+ggplot(happy, aes(x = Regional.indicator,
+                  y = Healthy.life.expectancy)) +
+  geom_boxplot(fill = "lightblue", alpha = 0.7) +
+  labs(
+    title = "Healthy Life Expectancy by Region",
+    x = "Region",
+    y = "Healthy Life Expectancy"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+```
+
+#### (3) Box plot: Generosity by region
+
+```{r}
+ggplot(happy, aes(x = Regional.indicator,
+                  y = Generosity)) +
+  geom_boxplot(fill = "lightgreen", alpha = 0.6) +
+  labs(
+    title = "Generosity by Region",
+    x = "Region",
+    y = "Generosity Score"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+#### (4) Box plot: Freedom by region
+
+```{r}
+ggplot(happy,
+       aes(x = Regional.indicator,
+           y = Freedom.to.make.life.choices)) +
+  geom_boxplot(fill = "lightcoral", alpha = 0.7) +
+  labs(
+    title = "Freedom to Make Life Choices by Region",
+    x = "Region",
+    y = "Freedom to Make Life Choices"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+#### (5) Box plot: Social support (family) by region
+
+```{r}
+ggplot(happy,
+       aes(x = Regional.indicator,
+           y = Social.support)) +
+  geom_boxplot(fill = "violet", alpha = 0.7) +
+  labs(
+    title = "Social Support by Region",
+    x = "Region",
+    y = "Social Support"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+#### (6) Box plot: Perception of corruption by region
+
+```{r}
+ggplot(happy,
+       aes(x = Regional.indicator,
+           y = Perceptions.of.corruption)) +
+  geom_boxplot(fill = "lightgray", alpha = 0.7) +
+  labs(
+    title = "Perceptions of Corruption by Region",
+    x = "Region",
+    y = "Perceptions of Corruption"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+#### (7) Box plot: GDP by region
+
+```{r}
+ggplot(happy,
+       aes(x = Regional.indicator,
+           y = Logged.GDP.per.capita)) +
+  geom_boxplot(fill = "darkorange", alpha = 0.7) +
+  labs(
+    title = "Logged GDP per Capita by Region",
+    x = "Region",
+    y = "Logged GDP per Capita"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+### EDA of covariates
+
+#### (1) Happiness \~ Life expectancy by region
+
+```{r}
+ggplot(happy,
+       aes(x = Healthy.life.expectancy,
+           y = Ladder.score)) +
+  geom_point(alpha = 0.7, color = "steelblue") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  facet_wrap(~ Regional.indicator) +
+  labs(
+    title = "Life Expectancy vs Happiness by Region",
+    x = "Healthy Life Expectancy",
+    y = "Happiness Score (Ladder Score)"
+  ) +
+  theme_minimal()
+```
+
+#### (2) Happiness \~ Generosity by region
+
+```{r}
+ggplot(happy,
+       aes(x = Generosity,
+           y = Ladder.score)) +
+  geom_point(alpha = 0.7, color = "red") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  facet_wrap(~ Regional.indicator) +
+  labs(
+    title = "Association Between Generosity and Happiness by Region",
+    x = "Generosity",
+    y = "Happiness Score (Ladder Score)"
+  ) +
+  theme_minimal()
+```
+
+#### (3) Happiness \~ Freedom of choice by region
+
+```{r}
+ggplot(happy,
+       aes(x = Freedom.to.make.life.choices,
+           y = Ladder.score)) +
+  geom_point(alpha = 0.7, color = "forestgreen") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  facet_wrap(~ Regional.indicator) +
+  labs(
+    title = "Association Between Freedom to Make Life Choices and Happiness by Region",
+    x = "Freedom to Make Life Choices",
+    y = "Happiness Score (Ladder Score)"
+  ) +
+  theme_minimal()
+```
+
+#### (4) Happiness \~ Social support (family) by region
+
+```{r}
+ggplot(happy,
+       aes(x = Social.support,
+           y = Ladder.score)) +
+  geom_point(alpha = 0.7, color = "blue") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  facet_wrap(~ Regional.indicator) +
+  labs(
+    title = "Association Between Social Support and Happiness by Region",
+    x = "Social Support",
+    y = "Happiness Score (Ladder Score)"
+  ) +
+  theme_minimal()
+```
+
+#### (5) Happiness \~ Corruption perception by region
+
+```{r}
+ggplot(happy,
+       aes(x = Perceptions.of.corruption,
+           y = Ladder.score)) +
+  geom_point(alpha = 0.7, color = "orange") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  facet_wrap(~ Regional.indicator) +
+  labs(
+    title = "Association Between Perceptions of Corruption and Happiness by Region",
+    x = "Perceptions of Corruption",
+    y = "Happiness Score (Ladder Score)"
+  ) +
+  theme_minimal()
+```
+
+#### (6) Happiness \~ logged GDP by region
+
+```{r}
+ggplot(happy,
+       aes(x = Logged.GDP.per.capita,
+           y = Ladder.score)) +
+  geom_point(alpha = 0.7, color = "blueviolet") +
+  geom_smooth(method = "lm", se = FALSE, color = "black") +
+  facet_wrap(~ Regional.indicator) +
+  labs(
+    title = "Association Between GDP per Capita and Happiness by Region",
+    x = "Logged GDP per Capita",
+    y = "Happiness Score (Ladder Score)"
+  ) +
+  theme_minimal()
+```
+
+### Single-level null model
+
+```{r}
+mod0 <- lm(Ladder.score ~ 1, data = happy)
+summary(mod0)
+```
+
+### Table for single-level null model
+
+```{r}
+library(broom)
+library(dplyr)
+library(kableExtra)
+
+tidy(lm(Ladder.score ~ 1, data = happy)) %>%
+  mutate(
+    estimate = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  select(term, estimate, std.error, statistic, p.value) %>%
+  rename(
+    Predictor = term,
+    Estimate = estimate,
+    `Std. Error` = std.error,
+    `t value` = statistic,
+    `p-value` = p.value
+  ) %>%
+  kable(
+    caption = "Intercept-only linear model predicting happiness (Ladder score)",
+    align = "lcccc"
+  ) %>%
+  kable_styling(full_width = FALSE)
+
+```
+
+### Null (empty) random-intercept multilevel model
+
+-   No predictors
+
+-   Only partitions variance in happiness into:
+
+    -   **Between-region variance**
+
+    -   **Within-region (residual) variance**
+
+```{r}
+mod1 <- lmer(
+  Ladder.score ~ (1 | Regional.indicator),
+  data = happy
+)
+summary(mod1)
+```
+
+### Table for null (empty) random-intercept multilevel model
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# Step 1: Fixed effects table
+fixed_tbl <- tidy(mod1, effects = "fixed") %>%
+  mutate(
+    estimate = round(estimate, 3),
+    std.error = round(std.error, 3),
+    statistic = round(statistic, 2),
+    p.value = ifelse(p.value < 0.001, "<0.001", round(p.value, 3))
+  ) %>%
+  select(term, estimate, std.error, statistic, p.value) %>%
+  rename(
+    Predictor = term,
+    Estimate = estimate,
+    `Std. Error` = std.error,
+    `t value` = statistic,
+    `p-value` = p.value
+  )
+# Step 2: Random effects + ICC table
+vc <- as.data.frame(VarCorr(mod1))
+
+icc <- vc$vcov[vc$grp == "Regional.indicator"] /
+       sum(vc$vcov)
+
+random_tbl <- vc %>%
+  mutate(
+    Component = ifelse(grp == "Residual",
+                       "Residual (within-region)",
+                       "Region-level intercept"),
+    Variance = round(vcov, 3),
+    `Std. Dev.` = round(sdcor, 3),
+    ICC = ifelse(grp == "Residual", NA, round(icc, 3))
+  ) %>%
+  select(Component, Variance, `Std. Dev.`, ICC)
+# Step 3: Print as paper-quality tables
+kable(fixed_tbl,
+      caption = "Panel A. Fixed effects",
+      align = "lcccc") %>%
+  kable_styling(full_width = FALSE)
+
+kable(random_tbl,
+      caption = "Panel B. Random effects and intraclass correlation (ICC)",
+      align = "lcccc") %>%
+  kable_styling(full_width = FALSE)
+```
+
+### Compare mod0 vs mod1
+
+```{r}
+anova(
+  update(mod1, REML = FALSE),
+  mod0
+)
+```
+
+### Table for comparison between mod0 vs mod1
+
+```{r}
+# Extract and format table
+library(broom)
+library(dplyr)
+library(kableExtra)
+
+lrt_tbl <- anova(
+  update(mod1, REML = FALSE),
+  mod0
+) %>%
+  as.data.frame() %>%
+  mutate(
+    Model = rownames(.),
+    Description = c("Intercept-only", "Random intercept (Region)"),
+    p.value = ifelse(is.na(`Pr(>Chisq)`), NA,
+                     ifelse(`Pr(>Chisq)` < 0.001, "<0.001",
+                            round(`Pr(>Chisq)`, 3)))
+  ) %>%
+  select(
+    Model,
+    Description,
+    npar,
+    AIC,
+    BIC,
+    logLik,
+    Chisq,
+    Df,
+    p.value
+  ) %>%
+  rename(
+    Parameters = npar,
+    `χ²` = Chisq,
+    df = Df,
+    `p-value` = p.value
+  )
+
+kable(
+  lrt_tbl,
+  caption = "Likelihood ratio test comparing single-level and multilevel models",
+  align = "llccccccc"
+) %>%
+  kable_styling(full_width = FALSE)
+```
+
+### Random intercept model with predictors
+
+```{r}
+mod2 <- lmer(
+  Ladder.score ~
+    Logged.GDP.per.capita +
+    Social.support +
+    Freedom.to.make.life.choices +
+    Generosity +
+    Perceptions.of.corruption +
+    Healthy.life.expectancy +
+    (1 | Regional.indicator),
+  data = happy
+)
+summary(mod2)
+```
+
+![](images/Screenshot%202025-12-06%20at%201.21.07%20PM.png)
+
+### Table for random intercept model with predictors
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# Build fixed-effects part
+# Fixed-effects table
+fixed_tbl <- tidy(mod2, effects = "fixed") %>%
+  mutate(
+    Effect   = "Fixed",
+    Term     = recode(term,
+      "(Intercept)"                 = "Intercept",
+      "Logged.GDP.per.capita"       = "Logged GDP per capita",
+      "Social.support"              = "Social support",
+      "Freedom.to.make.life.choices"= "Freedom to make life choices",
+      "Generosity"                  = "Generosity",
+      "Perceptions.of.corruption"   = "Perceptions of corruption",
+      "Healthy.life.expectancy"     = "Healthy life expectancy"
+    ),
+    Estimate   = round(estimate, 3),
+    Std.Error  = round(std.error, 3),
+    t.value    = round(statistic, 2),
+    p.value    = ifelse(p.value < 0.001, "<0.001", round(p.value, 3)),
+    Variance   = NA_real_,
+    Std.Dev    = NA_real_,
+    ICC        = NA_real_
+  ) %>%
+  select(Effect, Term, Estimate, Std.Error, t.value, p.value,
+         Variance, Std.Dev, ICC)
+# Build random-effects + ICC part
+# Variance components from random effects
+vc <- as.data.frame(VarCorr(mod2))
+
+# Between-region variance and residual variance
+var_region <- vc$vcov[vc$grp == "Regional.indicator"]
+sd_region  <- vc$sdcor[vc$grp == "Regional.indicator"]
+
+var_resid  <- vc$vcov[vc$grp == "Residual"]
+sd_resid   <- vc$sdcor[vc$grp == "Residual"]
+
+# ICC = proportion of total variance due to region
+icc <- var_region / (var_region + var_resid)
+
+# Random-effects table
+random_tbl <- tibble(
+  Effect   = "Random",
+  Term     = c("Region-level intercept", "Residual (within-region)"),
+  Estimate = NA_real_,
+  Std.Error= NA_real_,
+  t.value  = NA_real_,
+  p.value  = NA_character_,
+  Variance = c(var_region, var_resid),
+  Std.Dev  = c(sd_region, sd_resid),
+  ICC      = c(icc, NA_real_)
+) %>%
+  mutate(
+    Variance = round(Variance, 3),
+    Std.Dev  = round(Std.Dev, 3),
+    ICC      = round(ICC, 3)
+  )
+
+# Combine & print “research-paper looking” table
+# Combine fixed + random
+model_tbl <- bind_rows(fixed_tbl, random_tbl)
+
+kable(
+  model_tbl,
+  caption = "Multilevel linear mixed-effects model predicting happiness (Ladder score)",
+  align   = "llccccccc"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    position   = "center",
+    bootstrap_options = c("striped", "hover")
+  )
+
+```
+
+### Build table (of fixed effect) for random intercept model with predictors
+
+```{r}
+#Step 1: Extract model results
+library(broom.mixed)
+library(dplyr)
+library(knitr)
+library(kableExtra)
+fixed_tab <- tidy(
+  mod2,
+  effects = "fixed",
+  conf.int = TRUE
+) %>%
+  mutate(
+    term = recode(term,
+      "(Intercept)" = "Intercept",
+      "Logged.GDP.per.capita" = "Logged GDP per capita",
+      "Social.support" = "Social support",
+      "Freedom.to.make.life.choices" = "Freedom to make life choices",
+      "Generosity" = "Generosity",
+      "Perceptions.of.corruption" = "Perceptions of corruption",
+      "Healthy.life.expectancy" = "Healthy life expectancy"
+    )
+  ) %>%
+  select(
+    Predictor = term,
+    Estimate = estimate,
+    `Std. Error` = std.error,
+    `t value` = statistic,
+    `p value` = p.value,
+    `CI Lower` = conf.low,
+    `CI Upper` = conf.high
+  )
+
+#Step 2: Render table
+kable(
+  fixed_tab,
+  digits = 3,
+  caption = "Multilevel Linear Mixed-Effects Model Predicting Happiness (Ladder Score)"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    position = "center",
+    bootstrap_options = c("striped", "hover")
+  )
+```
+
+### Build table (of random effect) for random intercept model with predictors
+
+```{r}
+library(dplyr)
+library(broom.mixed)
+library(knitr)
+library(kableExtra)
+
+## 1. Extract variance components
+vc <- as.data.frame(VarCorr(mod2))
+
+# region-level intercept
+sd_region <- vc %>%
+  filter(grp == "Regional.indicator", var1 == "(Intercept)") %>%
+  pull(sdcor)
+
+var_region <- vc %>%
+  filter(grp == "Regional.indicator", var1 == "(Intercept)") %>%
+  pull(vcov)
+# residual
+sd_resid <- vc %>%
+  filter(grp == "Residual") %>%
+  pull(sdcor)
+
+var_resid <- vc %>%
+  filter(grp == "Residual") %>%
+  pull(vcov)
+
+## 2. Compute ICC
+icc <- var_region / (var_region + var_resid)
+
+## 3. Build table
+rand_tab <- tibble(
+  Component = c("Region-level intercept", "Residual (within-region)"),
+  Variance  = c(var_region, var_resid),
+  `Std. Dev.` = c(sd_region, sd_resid),
+  ICC       = c(icc, NA_real_)    # show ICC on the region row only
+)
+
+kable(
+  rand_tab,
+  digits = 3,
+  caption = "Random Effects Variance Components and Intraclass Correlation (ICC)"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    position = "center",
+    bootstrap_options = c("striped", "hover")
+  )
+```
+
+### Random intercept + random slopes model with predictors
+
+```{r}
+#With GDP predictor
+mod3 <- lmer(
+  Ladder.score ~
+    Logged.GDP.per.capita +
+    Social.support +
+    Freedom.to.make.life.choices +
+    Generosity +
+    Perceptions.of.corruption +
+    Healthy.life.expectancy +
+    (1 + Logged.GDP.per.capita | Regional.indicator),
+  data = happy
+)
+#With social support predictor
+mod4 <- lmer(
+  Ladder.score ~
+    Logged.GDP.per.capita +
+    Social.support +
+    Freedom.to.make.life.choices +
+    Generosity +
+    Perceptions.of.corruption +
+    Healthy.life.expectancy +
+    (1 + Social.support | Regional.indicator),
+  data = happy
+)
+#With freedom predictor
+mod5 <- lmer(
+  Ladder.score ~
+    Logged.GDP.per.capita +
+    Social.support +
+    Freedom.to.make.life.choices +
+    Generosity +
+    Perceptions.of.corruption +
+    Healthy.life.expectancy +
+    (1 + Freedom.to.make.life.choices | Regional.indicator),
+  data = happy
+)
+summary(mod3)
+summary(mod4)
+summary(mod5)
+```
+
+### Table for strong statistically variables
+
+```{r}
+# Helper function to extract fixed + random parts for a model
+extract_model_info <- function(model, model_name, slope_var, slope_label) {
+  # ----- Fixed effects -----
+  fixed_tbl <- tidy(model, effects = "fixed") %>%
+    mutate(
+      Model     = model_name,
+      Effect    = "Fixed",
+      Term      = recode(term,
+        "(Intercept)"                   = "Intercept",
+        "Logged.GDP.per.capita"         = "Logged GDP per capita",
+        "Social.support"                = "Social support",
+        "Freedom.to.make.life.choices"  = "Freedom to make life choices",
+        "Generosity"                    = "Generosity",
+        "Perceptions.of.corruption"     = "Perceptions of corruption",
+        "Healthy.life.expectancy"       = "Healthy life expectancy"
+      ),
+      Estimate  = round(estimate, 3),
+      Std.Error = round(std.error, 3),
+      t.value   = round(statistic, 2),
+      p.value   = ifelse(p.value < 0.001, "<0.001", round(p.value, 3)),
+      Variance  = NA_real_,
+      Std.Dev   = NA_real_
+    ) %>%
+    select(Model, Effect, Term,
+           Estimate, Std.Error, t.value, p.value,
+           Variance, Std.Dev)
+  
+  # ----- Random effects -----
+  vc <- as.data.frame(VarCorr(model))
+  
+  random_tbl <- vc %>%
+    mutate(
+      Model  = model_name,
+      Effect = "Random",
+      Term = dplyr::case_when(
+        grp == "Regional.indicator" & var1 == "(Intercept)" ~ "Intercept (region-level)",
+        grp == "Regional.indicator" & var1 == slope_var    ~ slope_label,
+        grp == "Residual"                                   ~ "Residual (within-region)",
+        TRUE                                                ~ NA_character_
+      )
+    ) %>%
+    filter(!is.na(Term)) %>%
+    transmute(
+      Model,
+      Effect,
+      Term,
+      Estimate  = NA_real_,
+      Std.Error = NA_real_,
+      t.value   = NA_real_,
+      p.value   = NA_character_,
+      Variance  = round(vcov, 3),
+      Std.Dev   = round(sdcor, 3)
+    )
+  
+  bind_rows(fixed_tbl, random_tbl)
+}
+
+# Apply to your three models (mod3, mod4, mod5)
+tbl_mod3 <- extract_model_info(
+  model      = mod3,
+  model_name = "Random slope: GDP",
+  slope_var  = "Logged.GDP.per.capita",
+  slope_label= "Slope of logged GDP (region-varying)"
+)
+
+tbl_mod4 <- extract_model_info(
+  model      = mod4,
+  model_name = "Random slope: Social support",
+  slope_var  = "Social.support",
+  slope_label= "Slope of social support (region-varying)"
+)
+
+tbl_mod5 <- extract_model_info(
+  model      = mod5,
+  model_name = "Random slope: Freedom",
+  slope_var  = "Freedom.to.make.life.choices",
+  slope_label= "Slope of freedom (region-varying)"
+)
+
+# Combine all three
+models_long_tbl <- bind_rows(tbl_mod3, tbl_mod4, tbl_mod5)
+
+# Print as a research-paper style table
+kable(
+  models_long_tbl,
+  caption = "Comparison of multilevel models with random slopes for GDP, social support, and freedom",
+  align   = "lllcclcc"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    position   = "center",
+    bootstrap_options = c("striped", "hover")
+  )
+
+```
+
+### Compare random intercept vs random slope
+
+```{r}
+anova(mod2, mod3)
+anova(mod2, mod4)
+anova(mod2, mod5)
+```
+
+### Build table for ANOVA comparison
+
+```{r}
+# Step 1: Run comparisons (ML is essential)
+lrt_gdp  <- anova(update(mod2, REML = FALSE), update(mod3, REML = FALSE))
+lrt_soc  <- anova(update(mod2, REML = FALSE), update(mod4, REML = FALSE))
+lrt_free <- anova(update(mod2, REML = FALSE), update(mod5, REML = FALSE))
+
+df_gdp  <- as.data.frame(lrt_gdp)
+df_soc  <- as.data.frame(lrt_soc)
+df_free <- as.data.frame(lrt_free)
+
+
+# Step 2: Helper function to extract results
+extract_lrt <- function(lrt, slope_name) {
+  df <- as.data.frame(lrt)
+  
+  tibble(
+    Comparison = paste(rownames(df)[1], "→", rownames(df)[2]),
+    `Random slope added` = slope_name,
+    Parameters = df$npar[2],
+    AIC   = round(df$AIC[2], 2),
+    BIC   = round(df$BIC[2], 2),
+    logLik= round(df$logLik[2], 2),
+    `χ²`  = round(df$Chisq[2], 2),
+    df    = df$Df[2],
+    `p-value` = ifelse(df$`Pr(>Chisq)`[2] < 0.001,
+                       "<0.001",
+                       round(df$`Pr(>Chisq)`[2], 3))
+  )
+}
+
+# Step 3: Build combined table
+lrt_table <- bind_rows(
+  tibble(
+    Comparison         = "mod2 → mod3",
+    `Random slope added` = "Logged GDP per capita",
+    Parameters         = df_gdp$npar[2],
+    AIC                = round(df_gdp$AIC[2], 2),
+    BIC                = round(df_gdp$BIC[2], 2),
+    logLik             = round(df_gdp$logLik[2], 2),
+    `χ²`               = round(df_gdp$Chisq[2], 2),
+    df                 = df_gdp$Df[2],
+    `p-value`          = ifelse(df_gdp$`Pr(>Chisq)`[2] < 0.001,
+                                "<0.001",
+                                round(df_gdp$`Pr(>Chisq)`[2], 3))
+  ),
+  tibble(
+    Comparison         = "mod2 → mod4",
+    `Random slope added` = "Social support",
+    Parameters         = df_soc$npar[2],
+    AIC                = round(df_soc$AIC[2], 2),
+    BIC                = round(df_soc$BIC[2], 2),
+    logLik             = round(df_soc$logLik[2], 2),
+    `χ²`               = round(df_soc$Chisq[2], 2),
+    df                 = df_soc$Df[2],
+    `p-value`          = ifelse(df_soc$`Pr(>Chisq)`[2] < 0.001,
+                                "<0.001",
+                                round(df_soc$`Pr(>Chisq)`[2], 3))
+  ),
+  tibble(
+    Comparison         = "mod2 → mod5",
+    `Random slope added` = "Freedom to make life choices",
+    Parameters         = df_free$npar[2],
+    AIC                = round(df_free$AIC[2], 2),
+    BIC                = round(df_free$BIC[2], 2),
+    logLik             = round(df_free$logLik[2], 2),
+    `χ²`               = round(df_free$Chisq[2], 2),
+    df                 = df_free$Df[2],
+    `p-value`          = ifelse(df_free$`Pr(>Chisq)`[2] < 0.001,
+                                "<0.001",
+                                round(df_free$`Pr(>Chisq)`[2], 3))
+  )
+)
+
+library(knitr)
+library(kableExtra)
+
+kable(
+  lrt_table,
+  caption = "Likelihood ratio tests comparing random-intercept and random-slope multilevel models",
+  align   = "llccccccc"
+) %>%
+  kable_styling(
+    full_width = FALSE,
+    position   = "center",
+    bootstrap_options = c("striped", "hover")
+  )
+
+```
+
+### Diagnostic plots/test
+
+#### Normal Q–Q Plot of Residuals
+
+```{r}
+qqnorm(resid(mod5))
+qqline(resid(mod5))
+```
+
+#### Residuals vs Fitted Values
+
+```{r}
+plot(mod5)   # works for lmer objects
+```
+
+#### Random Effects Q–Q Plot
+
+```{r}
+library(lattice)
+qqmath(ranef(mod5, condVar = TRUE))
+```
+
+#### Collinearity Diagnostics
+
+```{r}
+library(performance)
+check_collinearity(mod5)
+```
